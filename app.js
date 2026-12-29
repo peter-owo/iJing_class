@@ -63,8 +63,37 @@ function list(){
  $('#list').innerHTML=state.classes.filter(c=>(!area||c.region===area)&&match(c.name,course(c),...c.students.map(s=>s.name))).map(c=>`<a class="box classrow" href="#classes/${c.id}"><span class="tile">${icon(c.region===regions[0]?'map-pin':'monitor')}</span><div class="name"><strong>${esc(c.name)}</strong> <em>${c.region}</em> ${!c.date?'<em class="draft">草稿</em>':''}<small>${esc(course(c))}</small></div><div>${icon('calendar-days')}${c.date||'待確認開課日'}<small>${esc(c.schedule)}</small></div><div>${icon('users')}${c.students.length} 人<small>已繳費 ${c.students.filter(s=>s.paid).length} 人</small></div><div>${icon('paperclip')}${c.ids.length} 份文件</div>${icon('chevron-right')}</a>`).join('')||'<div class="box empty">沒有符合的班級</div>'
  }else $('#list').innerHTML=files(state.files.filter(f=>f.kind===page&&(!cat||cat===f.cat)&&match(f.name,f.cat)),true)
 }
+function format(f){
+ const name=f.data?f.name:originals.find(x=>x.id===f.id).name
+ if(/\.(png|jpe?g|webp|gif|avif|bmp)$/i.test(name))return 'image'
+ if(/\.(txt|md|csv)$/i.test(name))return 'text'
+ if(/\.pdf$/i.test(name))return 'pdf'
+ return ''
+}
+async function readText(f){
+ if(!f.data)return bundledText[f.id]
+ const response=await fetch(url(f))
+ return response.text()
+}
 function files(items,manage=false){
- return items.map(f=>`<div class="row box file"><span class="tile">${icon(/png|jpg|jpeg$/i.test(f.name)?'image':'file-text')}</span><div class="grow">${btn('view:'+f.id,f.name,'','link')}<small>${esc(f.cat)}</small></div>${btn('download:'+f.id,'下載','download')}${manage?btn('edit:'+f.id,'管理','pencil'):''}</div>`).join('')||'<div class="box empty">此處尚無文件</div>'
+ queueMicrotask(()=>{
+  main.querySelectorAll('[data-thumb]').forEach(img=>{
+   img.onerror=()=>img.replaceWith('無縮圖')
+   img.src=url(state.files.find(f=>f.id===img.dataset.thumb))
+  })
+  main.querySelectorAll('[data-summary]').forEach(async el=>{
+   try{
+    const text=await readText(state.files.find(f=>f.id===el.dataset.summary))
+    el.textContent=text.trim().replace(/\s+/g,' ').replaceAll('**','').slice(0,130)||'空白文件'
+   }catch{el.textContent='無法讀取摘要'}
+  })
+ })
+ return items.map(f=>{
+  const type=format(f)
+  const thumb=type==='image'?`<img loading="lazy" data-thumb="${f.id}" alt="">`:icon('file-text')
+  const summary=type==='text'?`<small class="summary" data-summary="${f.id}"></small>`:''
+  return `<div class="row box file"><button type="button" data-act="view:${f.id}" class="fileCover grow"><span class="tile">${thumb}</span><span class="grow"><span class="filename">${esc(f.name)}</span><small>${esc(f.cat)}</small>${summary}</span></button><div class="row fileActions">${type?btn('view:'+f.id,'預覽','','previewBtn'):''}${btn('download:'+f.id,'下載','download')}${manage?btn('edit:'+f.id,'管理','pencil'):''}</div></div>`
+ }).join('')||'<div class="box empty">此處尚無文件</div>'
 }
 function detail(c){
  main.innerHTML=`<a href="#classes" class="back">${icon('arrow-left')}班級管理</a>
@@ -155,13 +184,30 @@ document.addEventListener('click',async e=>{
  });break}
  case 'deleteFile':if(confirm('確定從本機清單及所有班級移除此文件？公開的原始檔不受影響。')){state.files=state.files.filter(x=>x!==f);for(const x of state.classes)x.ids=x.ids.filter(i=>i!==id);save('已移除文件')}break
  case 'download':download(url(f),f.name);break
- case 'view':{
- const u=url(f),ext=f.name.split('.').pop().toLowerCase()
- modal(esc(f.name),'<div id="preview">請下載後查看此格式</div>'+btn('download:'+id,'下載','download','primary'))
+ case 'zoom':{
  const box=$('#preview')
- if(['png','jpg','jpeg','webp','gif'].includes(ext)){const img=new Image();img.src=u;box.replaceChildren(img)}
- else if(ext==='pdf'&&(!f.data||u.startsWith('data:application/pdf;base64,'))){const frame=document.createElement('iframe');frame.src=u;frame.title=f.name;box.replaceChildren(frame)}
- else if(ext==='txt'){try{box.textContent=await (await fetch(u)).text()}catch{}}
+ const enlarged=box.classList.toggle('enlarged')
+ e.target.closest('button').textContent=enlarged?'縮小':'放大'
+ break}
+ case 'view':{
+ const u=url(f),type=format(f)
+ modal(esc(f.name),'<div class="row">'+(type==='image'?btn('zoom','放大'):'')+(type==='text'?btn('copy','複製全文'):'')+btn('download:'+id,'下載','download','primary')+'</div><div id="preview" tabindex="0">請下載後查看此格式</div>')
+ const box=$('#preview')
+ if(type==='image'){
+  const img=new Image()
+  img.alt=f.name
+  img.onerror=()=>box.textContent='圖片載入失敗，請下載查看。'
+  img.src=u;box.replaceChildren(img)
+ }else if(type==='pdf'&&(!f.data||u.startsWith('data:application/pdf;base64,'))){const frame=document.createElement('iframe');frame.src=u;frame.title=f.name;box.replaceChildren(frame)}
+ else if(type==='text'){
+  box.textContent='讀取中…'
+  try{box.textContent=(await readText(f)).trim()||'空白文件'}catch{box.textContent='文字載入失敗，請下載查看。'}
+ }
+ break}
+ case 'copy':{
+ const button=e.target.closest('button')
+ try{await navigator.clipboard.writeText($('#preview').textContent);button.textContent='已複製'}
+ catch{const range=document.createRange();range.selectNodeContents($('#preview'));getSelection().removeAllRanges();getSelection().addRange(range);button.textContent='已選取，請手動複製'}
  break}
  }
 })
