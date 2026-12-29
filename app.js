@@ -75,8 +75,42 @@ async function readText(f){
  const response=await fetch(url(f))
  return response.text()
 }
+async function drawPdf(el,f,num=1){
+ let task
+ el.textContent='載入 PDF 中…'
+ try{
+  const pdf=await import('./pdfjs/pdf.min.js')
+  pdf.GlobalWorkerOptions.workerSrc=new URL('pdfjs/pdf.worker.min.js',document.baseURI).href
+  if(!el.isConnected)return
+  const source=f.data?{data:new Uint8Array(await (await fetch(url(f))).arrayBuffer())}:{url:url(f)}
+  task=pdf.getDocument({...source,wasmUrl:new URL('pdfjs/wasm/',document.baseURI).href})
+  const doc=await task.promise
+  const sheet=await doc.getPage(num)
+  const size=sheet.getViewport({scale:1})
+  const scale=Math.min((el.id==='preview'?1680:840)/size.width,3200/size.height)
+  const viewport=sheet.getViewport({scale})
+  const canvas=document.createElement('canvas')
+  canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height)
+  await sheet.render({canvas,viewport}).promise
+  el.replaceChildren(canvas)
+  if(el.id==='preview'&&el.isConnected){
+   el.scrollTop=0
+   $('#pdfPages').innerHTML=(num>1?btn('previous:'+f.id,'上一頁'):'')+' '+num+' / '+doc.numPages+' '+(num<doc.numPages?btn('next:'+f.id,'下一頁'):'')
+   el.dataset.page=num
+  }
+ }catch(err){console.warn(err);el.textContent='無法顯示 PDF，請下載查看'}
+ finally{if(task)await task.destroy()}
+}
+const pdfCards=new IntersectionObserver(entries=>{
+ for(const {target,isIntersecting} of entries)if(isIntersecting){
+  pdfCards.unobserve(target)
+  if(target.isConnected)drawPdf(target,state.files.find(f=>f.id===target.dataset.pdf))
+ }
+},{rootMargin:'500px'})
 function files(items,manage=false){
+ pdfCards.disconnect()
  queueMicrotask(()=>{
+  main.querySelectorAll('[data-pdf]').forEach(el=>pdfCards.observe(el))
   main.querySelectorAll('[data-thumb]').forEach(img=>{
    img.onerror=()=>img.replaceWith('無縮圖')
    img.src=url(state.files.find(f=>f.id===img.dataset.thumb))
@@ -84,16 +118,18 @@ function files(items,manage=false){
   main.querySelectorAll('[data-summary]').forEach(async el=>{
    try{
     const text=await readText(state.files.find(f=>f.id===el.dataset.summary))
-    el.textContent=text.trim().replace(/\s+/g,' ').replaceAll('**','').slice(0,130)||'空白文件'
+    el.textContent=text.trim().replaceAll('**','').replace(/\r?\n\s*\r?\n/g,'\n\n').slice(0,1200)||'空白文件'
    }catch{el.textContent='無法讀取摘要'}
   })
  })
- return items.map(f=>{
+ if(!items.length)return '<div class="box empty">此處尚無文件</div>'
+ return '<div class="fileGrid">'+items.map(f=>{
   const type=format(f)
-  const thumb=type==='image'?`<img loading="lazy" data-thumb="${f.id}" alt="">`:icon('file-text')
-  const summary=type==='text'?`<small class="summary" data-summary="${f.id}"></small>`:''
-  return `<div class="row box file"><button type="button" data-act="view:${f.id}" class="fileCover grow"><span class="tile">${thumb}</span><span class="grow"><span class="filename">${esc(f.name)}</span><small>${esc(f.cat)}</small>${summary}</span></button><div class="row fileActions">${type?btn('view:'+f.id,'預覽','','previewBtn'):''}${btn('download:'+f.id,'下載','download')}${manage?btn('edit:'+f.id,'管理','pencil'):''}</div></div>`
- }).join('')||'<div class="box empty">此處尚無文件</div>'
+  const content=type==='image'?`<img loading="lazy" data-thumb="${f.id}" alt="">`:
+   type==='pdf'?`<span class="sheet" data-pdf="${f.id}">載入 PDF 中…</span>`:
+   type==='text'?`<span class="summary" data-summary="${f.id}"></span>`:icon('file-text')
+  return `<article class="box file"><button type="button" data-act="view:${f.id}" class="fileCover"><span class="paper">${content}</span><span class="filename">${esc(f.name)}</span></button><div class="row fileActions"><small class="grow">${esc(f.cat)}</small>${btn('download:'+f.id,'下載','download')}${manage?btn('edit:'+f.id,'管理','pencil'):''}</div></article>`
+ }).join('')+'</div>'
 }
 function detail(c){
  main.innerHTML=`<a href="#classes" class="back">${icon('arrow-left')}班級管理</a>
@@ -184,6 +220,11 @@ document.addEventListener('click',async e=>{
  });break}
  case 'deleteFile':if(confirm('確定從本機清單及所有班級移除此文件？公開的原始檔不受影響。')){state.files=state.files.filter(x=>x!==f);for(const x of state.classes)x.ids=x.ids.filter(i=>i!==id);save('已移除文件')}break
  case 'download':download(url(f),f.name);break
+ case 'previous':case 'next':{
+ const box=$('#preview')
+ $('#pdfPages').textContent=''
+ await drawPdf(box,f,Number(box.dataset.page)+(a==='next'?1:-1))
+ break}
  case 'zoom':{
  const box=$('#preview')
  const enlarged=box.classList.toggle('enlarged')
@@ -198,7 +239,10 @@ document.addEventListener('click',async e=>{
   img.alt=f.name
   img.onerror=()=>box.textContent='圖片載入失敗，請下載查看。'
   img.src=u;box.replaceChildren(img)
- }else if(type==='pdf'&&(!f.data||u.startsWith('data:application/pdf;base64,'))){const frame=document.createElement('iframe');frame.src=u;frame.title=f.name;box.replaceChildren(frame)}
+ }else if(type==='pdf'){
+  box.previousElementSibling.insertAdjacentHTML('afterbegin','<span class="row grow" id="pdfPages"></span>')
+  await drawPdf(box,f)
+ }
  else if(type==='text'){
   box.textContent='讀取中…'
   try{box.textContent=(await readText(f)).trim()||'空白文件'}catch{box.textContent='文字載入失敗，請下載查看。'}
